@@ -82,6 +82,12 @@ fn resolve_host_object_id(env_value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Whether unknown dummy ExternalInterface calls return an empty
+/// string instead of undefined (RUFFLE_HOST_EI_DEFAULT=empty).
+fn resolve_host_ei_default_empty(env_value: Option<String>) -> bool {
+    env_value.is_some_and(|value| value.trim().eq_ignore_ascii_case("empty"))
+}
+
 /// Whether verbose HTTP diagnostics are enabled via RUFFLE_LOG_HTTP
 /// (accepts 1 or true, case-insensitive, surrounding space ignored).
 fn http_log_enabled() -> bool {
@@ -302,6 +308,10 @@ impl ActivePlayer {
         let movie_url = content.initial_swf_url().clone();
         let readable_name = content.name();
         let initial_allow_list = PathAllowList::new(content_descriptor);
+        let user_agent = resolve_host_user_agent(
+            std::env::var("RUFFLE_HOST_USER_AGENT").ok(),
+        )
+        .unwrap_or_else(|| format!("Ruffle/{} (https://ruffle.rs)", env!("CARGO_PKG_VERSION")));
         let navigator = ExternalNavigatorBackend::new(
             opt.player
                 .base
@@ -309,7 +319,7 @@ impl ActivePlayer {
                 .unwrap_or_else(|| movie_url.clone()),
             opt.player.referer.clone(),
             opt.player.cookie.clone(),
-            resolve_host_user_agent(std::env::var("RUFFLE_HOST_USER_AGENT").ok()),
+            Some(user_agent.clone()),
             future_spawner,
             opt.proxy.clone(),
             opt.player.upgrade_to_https.unwrap_or_default(),
@@ -377,6 +387,12 @@ impl ActivePlayer {
                     std::env::var("RUFFLE_HOST_OBJECT_ID").ok(),
                 ),
                 logged_object_id: std::sync::atomic::AtomicBool::new(false),
+                user_agent,
+                referer: opt.player.referer.clone(),
+                title: opt.custom_title.clone(),
+                default_empty: resolve_host_ei_default_empty(
+                    std::env::var("RUFFLE_HOST_EI_DEFAULT").ok(),
+                ),
             }));
         }
 
@@ -680,7 +696,8 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 #[cfg(test)]
 mod tests {
     use super::{
-        Url, resolve_host_cookie, resolve_host_object_id, resolve_host_user_agent,
+        Url, resolve_host_cookie, resolve_host_ei_default_empty, resolve_host_object_id,
+        resolve_host_user_agent,
         resolve_page_url, summarize_param_shapes, window_title,
     };
 
@@ -785,5 +802,14 @@ mod tests {
         let joined = summary.join(" ");
         assert!(!joined.contains("secretvalue"));
         assert!(!joined.contains("plain"));
+    }
+
+    #[test]
+    fn host_ei_default_empty_only_for_empty_value() {
+        assert!(resolve_host_ei_default_empty(Some("empty".to_string())));
+        assert!(resolve_host_ei_default_empty(Some("  EMPTY  ".to_string())));
+        assert!(!resolve_host_ei_default_empty(Some("undefined".to_string())));
+        assert!(!resolve_host_ei_default_empty(Some(String::new())));
+        assert!(!resolve_host_ei_default_empty(None));
     }
 }

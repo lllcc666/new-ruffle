@@ -151,7 +151,10 @@ pub struct Opt {
     #[clap(long)]
     pub proxy: Option<Url>,
 
-    /// Add an endpoint (`[host]:[port]`) to the socket whitelist.
+    /// Add an endpoint (`[host]:[port]`) to the socket whitelist. Host
+    /// matching is case-insensitive; `*.example.com` matches subdomains
+    /// only, and the port may be a single value, a range (`12001-12020`),
+    /// or `*` for any port.
     #[clap(long = "socket-allow", number_of_values = 1, action = clap::ArgAction::Append)]
     pub socket_allow: Vec<String>,
 

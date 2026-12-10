@@ -55,7 +55,7 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     // Client to use for network requests
     client: Option<Rc<reqwest::Client>>,
 
-    socket_allowed: HashSet<String>,
+    socket_allow_patterns: Vec<SocketAllowPattern>,
 
     socket_mode: SocketMode,
 
@@ -66,6 +66,106 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     interface: I,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SocketHostPattern {
+    Exact(String),
+    SubdomainSuffix(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SocketPortPattern {
+    Single(u16),
+    Range(u16, u16),
+    Any,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SocketAllowPattern {
+    host: SocketHostPattern,
+    ports: SocketPortPattern,
+}
+
+fn parse_socket_port_pattern(text: &str) -> Option<SocketPortPattern> {
+    if text == "*" {
+        return Some(SocketPortPattern::Any);
+    }
+    if let Some((start_text, end_text)) = text.split_once('-') {
+        let start: u16 = start_text.parse().ok()?;
+        let end: u16 = end_text.parse().ok()?;
+        if start == 0 || start > end {
+            return None;
+        }
+        return Some(SocketPortPattern::Range(start, end));
+    }
+    let port: u16 = text.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(SocketPortPattern::Single(port))
+}
+
+fn parse_socket_allow_pattern(entry: &str) -> Option<SocketAllowPattern> {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return None;
+    }
+    let (host_part, port_part) = if let Some(rest) = entry.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let host = &rest[..close];
+        let port = rest[close + 1..].strip_prefix(':')?;
+        (host, port)
+    } else {
+        entry.rsplit_once(':')?
+    };
+    let host_lower = host_part.to_ascii_lowercase();
+    let host = if let Some(suffix) = host_lower.strip_prefix("*.") {
+        if suffix.is_empty() || suffix.contains('*') {
+            return None;
+        }
+        SocketHostPattern::SubdomainSuffix(suffix.to_string())
+    } else {
+        if host_lower.contains('*') {
+            return None;
+        }
+        SocketHostPattern::Exact(host_lower)
+    };
+    let ports = parse_socket_port_pattern(port_part)?;
+    Some(SocketAllowPattern { host, ports })
+}
+
+fn parse_socket_allow_patterns(entries: &HashSet<String>) -> Vec<SocketAllowPattern> {
+    let mut patterns = Vec::new();
+    for entry in entries {
+        match parse_socket_allow_pattern(entry) {
+            Some(pattern) => patterns.push(pattern),
+            None => tracing::warn!(
+                "Ignoring invalid socket-allow entry: {}",
+                entry.split('?').next().unwrap_or("")
+            ),
+        }
+    }
+    patterns
+}
+
+fn socket_allow_matches(patterns: &[SocketAllowPattern], host: &str, port: u16) -> bool {
+    let host_lower = host.to_ascii_lowercase();
+    patterns.iter().any(|pattern| {
+        let host_ok = match &pattern.host {
+            SocketHostPattern::Exact(exact) => host_lower == *exact,
+            SocketHostPattern::SubdomainSuffix(suffix) => {
+                host_lower.len() > suffix.len() + 1
+                    && host_lower.ends_with(suffix.as_str())
+                    && host_lower.as_bytes()[host_lower.len() - suffix.len() - 1] == b'.'
+            }
+        };
+        host_ok
+            && match pattern.ports {
+                SocketPortPattern::Any => true,
+                SocketPortPattern::Single(single) => port == single,
+                SocketPortPattern::Range(start, end) => port >= start && port <= end,
+            }
+    })
+}
 /// Whether a single cookie string carries `Set-Cookie` attribute keywords.
 fn looks_like_set_cookie(value: &str) -> bool {
     const SET_COOKIE_ATTRIBUTES: [&str; 7] = [
@@ -292,7 +392,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
             client,
             base_url,
             upgrade_to_https,
-            socket_allowed,
+            socket_allow_patterns: parse_socket_allow_patterns(&socket_allowed),
             socket_mode,
             content,
             interface,
@@ -524,8 +624,8 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 .is_ok()
         }
 
-        let addr = format!("{host}:{port}");
-        let is_allowed = self.socket_allowed.contains(&addr);
+        let is_allowed =
+            socket_allow_matches(&self.socket_allow_patterns, &host, port);
         let socket_mode = self.socket_mode;
         let interface = self.interface.clone();
 
@@ -560,6 +660,10 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 Result::<TcpStream, io::Error>::Err(io::Error::new(ErrorKind::TimedOut, ""))
             };
 
+            if http_log_enabled() {
+                tracing::info!("TCP socket connecting: {host}:{port}");
+            }
+
             let mut stream = match TcpStream::connect((host, port)).or(timeout).await {
                 Err(e) if e.kind() == ErrorKind::TimedOut => {
                     warn!("Connection to {}:{} timed out", host2, port);
@@ -571,6 +675,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                     let action = SocketAction::Connect(handle, ConnectionState::Connected);
                     if !send_action(&sender, action).await {
                         return;
+                    }
+                    if http_log_enabled() {
+                        tracing::info!("TCP socket connected: {host2}:{port}");
                     }
                     stream
                 }
@@ -989,6 +1096,49 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod socket_allow_tests {
+    use super::{HashSet, parse_socket_allow_patterns, socket_allow_matches};
+
+    fn patterns(entries: &[&str]) -> Vec<super::SocketAllowPattern> {
+        let set: HashSet<String> = entries.iter().map(|e| e.to_string()).collect();
+        parse_socket_allow_patterns(&set)
+    }
+
+    #[test]
+    fn exact_host_matching_is_case_insensitive() {
+        let pats = patterns(&["ExAmPle.Com:12001"]);
+        assert!(socket_allow_matches(&pats, "example.com", 12001));
+        assert!(socket_allow_matches(&pats, "EXAMPLE.COM", 12001));
+        assert!(!socket_allow_matches(&pats, "example.com", 12002));
+        assert!(!socket_allow_matches(&pats, "sub.example.com", 12001));
+    }
+
+    #[test]
+    fn wildcard_suffix_matches_subdomains_only() {
+        let pats = patterns(&["*.example.com:12001-12020"]);
+        assert!(socket_allow_matches(&pats, "a.example.com", 12001));
+        assert!(socket_allow_matches(&pats, "a.b.example.com", 12020));
+        assert!(!socket_allow_matches(&pats, "example.com", 12010));
+        assert!(!socket_allow_matches(&pats, "evil-example.com", 12010));
+        assert!(!socket_allow_matches(&pats, "a.example.com", 12000));
+        assert!(!socket_allow_matches(&pats, "a.example.com", 12021));
+    }
+
+    #[test]
+    fn wildcard_port_and_ipv6_bracket_entries() {
+        let pats = patterns(&["*.example.com:*", "[::1]:9000"]);
+        assert!(socket_allow_matches(&pats, "deep.sub.example.com", 65535));
+        assert!(socket_allow_matches(&pats, "::1", 9000));
+        assert!(!socket_allow_matches(&pats, "::1", 9001));
+    }
+
+    #[test]
+    fn invalid_entries_are_skipped() {
+        let pats = patterns(&["no-port", "host:0", "host:20000-10000", "host:notaport", ""]);
+        assert!(pats.is_empty());
+    }
+}
 #[cfg(test)]
 mod cookie_header_tests {
     use super::{

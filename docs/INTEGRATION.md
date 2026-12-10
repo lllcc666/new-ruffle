@@ -139,7 +139,7 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
 - `[ruffle-host-panic]`:嵌入模式未捕获 panic 的单行记录(pid、UTC/本地时间、
   位置、消息),写入 `RUFFLE_HOST_PANIC_LOG` 或 stderr,进程以 101 退出。
 
-## 5. 全部 RUFFLE_* 环境变量（22 个）
+## 5. 全部 RUFFLE_* 环境变量（23 个）
 
 | 变量 | 用途 | 默认/备注 |
 | --- | --- | --- |
@@ -152,6 +152,7 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
 | RUFFLE_HOST_USER_AGENT | 覆盖默认 User-Agent | trim 非空生效;未设置保持默认 `Ruffle/<版本> (https://ruffle.rs)` |
 | RUFFLE_LOG_HTTP | HTTP 脱敏诊断开关(1/true) | 开启后成功请求也打 info;失败/非 2xx 始终 warn;仅方法、状态码与无查询串 URL |
 | RUFFLE_HOST_OBJECT_ID | ExternalInterface.objectID 返回值 | trim 非空生效;配合 --dummy-external-interface;未设置时 objectID 为 null |
+| RUFFLE_HOST_EI_DEFAULT | dummy EI 未知调用的回退值(empty) | 设为 empty 时未知方法返回空字符串而非 undefined;其余保持 undefined |
 | RUFFLE_AVM2_PROFILE | 启用 AVM2 逐帧剖析 | 默认关闭 |
 | RUFFLE_AVM2_PROFILE_FRAMES | 剖析保留帧数 | 仅剖析开启时有效 |
 | RUFFLE_BITMAP_BUDGET_MB | CPU 位图预算,单位 MB | 代码默认 192 |
