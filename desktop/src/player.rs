@@ -56,6 +56,14 @@ pub struct LaunchOptions {
     pub avm2_dse_enabled: bool,
 }
 
+/// Resolve the request cookie for a new player: an explicit CLI value
+/// wins; otherwise a nonblank `RUFFLE_HOST_COOKIE` environment value is
+/// the fallback. The value is credential-like material for the target
+/// site: never log it (or anything derived from it) anywhere.
+fn resolve_host_cookie(cli_cookie: Option<String>, env_cookie: Option<String>) -> Option<String> {
+    cli_cookie.or_else(|| env_cookie.filter(|value| !value.trim().is_empty()))
+}
+
 impl From<&GlobalPreferences> for LaunchOptions {
     fn from(value: &GlobalPreferences) -> Self {
         Self {
@@ -85,7 +93,10 @@ impl From<&GlobalPreferences> for LaunchOptions {
                 letterbox: value.cli.letterbox,
                 spoof_url: value.cli.spoof_url.clone(),
                 referer: value.cli.referer.clone(),
-                cookie: value.cli.cookie.clone(),
+                cookie: resolve_host_cookie(
+                    value.cli.cookie.clone(),
+                    std::env::var("RUFFLE_HOST_COOKIE").ok(),
+                ),
                 player_version: value.cli.player_version,
                 player_runtime: value.cli.player_runtime,
                 frame_rate: value.cli.frame_rate,
@@ -581,7 +592,7 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::window_title;
+    use super::{resolve_host_cookie, window_title};
 
     #[test]
     fn custom_window_title() {
@@ -613,5 +624,24 @@ mod tests {
             window_title("viewer.swf", Some(name)),
             format!("Ruffle - {name}")
         );
+    }
+
+    #[test]
+    fn cli_cookie_wins_over_host_cookie_env() {
+        assert_eq!(
+            resolve_host_cookie(Some("cli=1".to_string()), Some("env=1".to_string())),
+            Some("cli=1".to_string())
+        );
+    }
+
+    #[test]
+    fn host_cookie_env_is_only_a_nonblank_fallback() {
+        assert_eq!(
+            resolve_host_cookie(None, Some("env=1".to_string())),
+            Some("env=1".to_string())
+        );
+        assert_eq!(resolve_host_cookie(None, Some("  ".to_string())), None);
+        assert_eq!(resolve_host_cookie(None, Some(String::new())), None);
+        assert_eq!(resolve_host_cookie(None, None), None);
     }
 }

@@ -66,6 +66,43 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     interface: I,
 }
 
+/// Add a `Cookie` request-header value to a cookie jar.
+///
+/// A standard `Cookie` header joins several `name=value` pairs with `;`
+/// (for example `a=1; b=2; c=3`). `Jar::add_cookie_str` parses a whole
+/// `Set-Cookie` string, so feeding it a multi-pair header would keep only
+/// the first pair and silently drop the rest. When the value contains no
+/// `Set-Cookie` attribute keywords, apply each `;`-separated pair on its
+/// own; a single pair and genuine `Set-Cookie` strings keep the original
+/// behavior.
+fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) {
+    const SET_COOKIE_ATTRIBUTES: [&str; 7] = [
+        "path=",
+        "domain=",
+        "expires=",
+        "max-age=",
+        "httponly",
+        "secure",
+        "samesite=",
+    ];
+    let lower = value.to_ascii_lowercase();
+    let looks_like_set_cookie = SET_COOKIE_ATTRIBUTES
+        .iter()
+        .any(|attribute| lower.contains(attribute));
+    let segments: Vec<&str> = value
+        .split(';')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if !looks_like_set_cookie && segments.len() > 1 {
+        for segment in segments {
+            jar.add_cookie_str(segment, url);
+        }
+    } else {
+        jar.add_cookie_str(value, url);
+    }
+}
+
 impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F, I> {
     /// Construct a navigator backend with fetch and async capability.
     #[expect(clippy::too_many_arguments)]
@@ -97,7 +134,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
 
         if let Some(cookie) = cookie {
             let cookie_jar = cookie::Jar::default();
-            cookie_jar.add_cookie_str(&cookie, &base_url);
+            add_cookie_header_to_jar(&cookie_jar, &cookie, &base_url);
             let cookie_store = std::sync::Arc::new(cookie_jar);
             builder = builder.cookie_provider(cookie_store)
         }
@@ -784,5 +821,43 @@ mod tests {
         client_write.close();
 
         assert_eq!(read_server(&mut server_socket).await, "Sending some data");
+    }
+}
+
+#[cfg(test)]
+mod cookie_header_tests {
+    use super::{
+        Url, add_cookie_header_to_jar,
+        cookie::{CookieStore, Jar},
+    };
+
+    fn jar_header(jar: &Jar, url: &Url) -> String {
+        jar.cookies(url)
+            .map(|value| value.to_str().unwrap_or_default().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn multi_pair_cookie_header_adds_every_pair() {
+        let jar = Jar::default();
+        let url = Url::parse("https://example.com/game/").unwrap();
+        add_cookie_header_to_jar(&jar, "alpha=1; beta=2; gamma=3", &url);
+        let header = jar_header(&jar, &url);
+        assert!(header.contains("alpha=1"), "missing alpha in {header:?}");
+        assert!(header.contains("beta=2"), "missing beta in {header:?}");
+        assert!(header.contains("gamma=3"), "missing gamma in {header:?}");
+    }
+
+    #[test]
+    fn single_pair_and_set_cookie_strings_keep_original_parsing() {
+        let url = Url::parse("https://example.com/game/").unwrap();
+
+        let jar = Jar::default();
+        add_cookie_header_to_jar(&jar, "session=abc", &url);
+        assert!(jar_header(&jar, &url).contains("session=abc"));
+
+        let jar = Jar::default();
+        add_cookie_header_to_jar(&jar, "session=abc; Path=/; HttpOnly", &url);
+        assert!(jar_header(&jar, &url).contains("session=abc"));
     }
 }

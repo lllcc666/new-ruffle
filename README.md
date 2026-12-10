@@ -4,7 +4,10 @@
 工作区版本保持 0.8.0,许可证保持 MIT OR Apache-2.0(见 LICENSE.md),与上游一致。
 
 - 上游主页:https://ruffle.rs
-- 本仓库(规划):https://github.com/lllcc666/new-ruffle
+- 本仓库:https://github.com/lllcc666/new-ruffle
+- 引擎仓工作规范(新对话冷启动):AGENTS.md
+- 跨项目接入与移植手册:docs/INTEGRATION.md
+- 构建/测试脚本:scripts/import-env.ps1、scripts/build-desktop.ps1、scripts/test-engine.ps1
 
 本仓库不是某个单一游戏的专用壳,而是把原有的宿主嵌入、性能与内存调优能力
 整理成通用、文档化的桌面引擎:Ruffle 桌面播放器可独立运行,也可被任意原生
@@ -42,7 +45,7 @@
 
 播放本地 SWF:
 
-    ruffle_desktop.exe D:\games\example.swf
+    ruffle_desktop.exe <本地SWF路径>
 
 播放在线 SWF(示意;参数按播放器 CLI 为准):
 
@@ -102,6 +105,8 @@ RUFFLE_HOST_CAPTURE_RECT 支持三种形式:
 
 - RUFFLE_HOST_TITLE:文件/消息对话框标题;去掉首尾空白后非空才生效,
   否则使用默认标题 Ruffle。
+- Cookie:CLI --cookie 优先,环境变量 RUFFLE_HOST_COOKIE 兜底(trim 非空);
+  多对 Cookie(a=1; b=2)逐项写入 Cookie Jar;凭据绝不输出到任何日志。
 - [ruffle-host-panic]:嵌入模式下未捕获 panic 的单行记录前缀,
   包含 pid、UTC/本地时间、位置与消息;写入 RUFFLE_HOST_PANIC_LOG
   指定文件(同步落盘),未指定或写入失败时输出到 stderr,进程以 101 退出。
@@ -115,6 +120,7 @@ RUFFLE_HOST_CAPTURE_RECT 支持三种形式:
 | RUFFLE_HOST_CAPTURE_PATH | 区域截屏输出路径 | 截屏时必填且非空 |
 | RUFFLE_HOST_CAPTURE_RECT | 截屏区域规格(见上) | 未设置/空/full = 全屏 |
 | RUFFLE_HOST_TITLE | 对话框标题 | 未设置/空白 = Ruffle |
+| RUFFLE_HOST_COOKIE | 登录会话 Cookie 兜底(多对以分号分隔) | CLI --cookie 优先;trim 非空生效;绝不落日志 |
 | RUFFLE_AVM2_PROFILE | 启用 AVM2 逐帧剖析 | 默认关闭 |
 | RUFFLE_AVM2_PROFILE_FRAMES | 剖析保留帧数 | 仅剖析开启时有效 |
 | RUFFLE_BITMAP_BUDGET_MB | CPU 位图预算,单位 MB | 代码默认 192 |
@@ -139,25 +145,34 @@ rustc)。Windows 上构建桌面版:
 
     .\scripts\build-desktop.ps1                       # release(默认),输出到 artifacts\desktop-release\
     .\scripts\build-desktop.ps1 -Profile debug -Offline
-    .\scripts\build-desktop.ps1 -Profile release -OutputDir D:\out\desktop
+    .\scripts\build-desktop.ps1 -Profile release -OutputDir <输出目录>
+    .\scripts\build-desktop.ps1 -Profile release -Offline -CheckReuse   # 签名命中时零重编复用
+    .\scripts\build-desktop.ps1 -Profile release -OutputExe <目标exe路径>
 
-脚本行为:输出 ruffle_desktop.exe 与可选的 provenance.json(构建时间、
-git 提交、rustc 版本、profile 等)。支持 -Profile(debug/release)、
--OutputDir 自定义输出目录、-Offline 离线构建。
+脚本行为:输出 ruffle_desktop.exe 与 provenance.json(标准字段:product、
+version、profile、target、offline、recipe_commit、source_dirty、
+cargo_lock_sha256、rustc_version、runtime_sha256、built_at_utc、executable)。
+支持 -Profile(debug/release)、-Target(默认 x86_64-pc-windows-msvc,与共享缓存
+的 <target>/<profile> 目录对齐)、-OutputDir/-OutputExe、-Offline;
+除非 -Force,既有产物签名(recipe_commit+rustc_version+runtime_sha256+dirty 标记)
+与当前配方一致时直接复用零重编(-CheckReuse 显式声明该意图)。校验方法见
+docs/INTEGRATION.md 第 6 节。
 
 ### 复用共享 Cargo 缓存(可选,本地专用)
 
 仓库根目录的 .ruffle-local-env.ps1 已被 .gitignore 忽略,供本机单独构建时
 复用共享 rustup/Cargo/目标缓存,避免重复下载与全量重编:
 
-    $env:RUSTUP_HOME = Join-Path $env:TEMP '你的共享rustup子目录'
-    $env:CARGO_HOME = 'D:\path\to\shared-cargo-home'
-    $env:CARGO_TARGET_DIR = 'D:\path\to\shared-target-dir'
-    $env:PATH = 'D:\Rust\.cargo\bin;' + $env:PATH
+    $env:RUSTUP_HOME = Join-Path $env:TEMP '<你的共享rustup子目录>'
+    $env:CARGO_HOME = '<本机共享CARGO_HOME>'
+    $env:CARGO_TARGET_DIR = '<本机共享目标目录>'
+    $env:PATH = '<工具链bin目录>;' + $env:PATH
 
-build-desktop.ps1 检测到该文件存在时会自动 dot-source 导入;
-CI 与其他机器无需该文件。注意共享 CARGO_TARGET_DIR 会让增量编译跨仓库
-复用产物,首次构建前请确认目录可写、磁盘空间充足。
+build-desktop.ps1 与 test-engine.ps1 都先自动 dot-source
+scripts/import-env.ps1 统一导入该文件(模板见 .ruffle-local-env.example.ps1,
+仅占位路径);CI 与其他机器无需该文件。注意共享 CARGO_TARGET_DIR 会让增量
+编译跨仓库复用产物,首次构建前请确认目录可写、磁盘空间充足;
+严禁用默认空缓存新建平行 target/。一秒确认见 scripts/import-env.ps1 -Check。
 
 在线构建:仓库根目录的 .github/workflows/build-desktop-windows.yml 提供
 Windows x64 工作流(push 到 main 或手动触发),调用同一脚本构建并上传
@@ -170,7 +185,9 @@ ruffle-desktop-win64 artifact。
 - render/ — wgpu / canvas / webgl 等渲染后端;
 - swf/、flv/、wstr/、video/、frontend-utils/、exporter/、scanner/、web/ — 上游其余工作区成员;
 - tools/asc、tools/fuzzer、tools/stub-report — 工具成员;
-- tests/ — 集成测试代码(仓内未包含大型 swfs 夹具目录)。
+- tests/ — 集成测试代码(仓内未包含大型 swfs 夹具目录);
+- scripts/ — import-env.ps1(共享缓存发现)、build-desktop.ps1(构建/复用)、test-engine.ps1(测试);
+- AGENTS.md — 新对话冷启动规范;docs/INTEGRATION.md — 跨项目接入与移植手册。
 
 工作区成员与依赖关系保持不变,根 Cargo.toml 仅仓库地址不同;
 Cargo.lock 与 .cargo/config.toml 有意保持原样以利离线缓存命中。
