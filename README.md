@@ -106,7 +106,11 @@ RUFFLE_HOST_CAPTURE_RECT 支持三种形式:
 - RUFFLE_HOST_TITLE:文件/消息对话框标题;去掉首尾空白后非空才生效,
   否则使用默认标题 Ruffle。
 - Cookie:CLI --cookie 优先,环境变量 RUFFLE_HOST_COOKIE 兜底(trim 非空);
-  多对 Cookie(a=1; b=2)逐项写入 Cookie Jar;凭据绝不输出到任何日志。
+  支持裸多对 Cookie(锚定 origin 根路径)、单行与多行 RFC 6265 Set-Cookie
+  (保留 Domain/Path/Secure 作用域);凭据绝不输出到任何日志。
+- ExternalInterface:--dummy-external-interface 让 available 为 true,并以
+  --referer(依次回退 --spoof-url、实际 SWF URL)的页面地址响应
+  window.location.href,其余方法仅 warn 并返回 undefined,避免 Error #2067。
 - [ruffle-host-panic]:嵌入模式下未捕获 panic 的单行记录前缀,
   包含 pid、UTC/本地时间、位置与消息;写入 RUFFLE_HOST_PANIC_LOG
   指定文件(同步落盘),未指定或写入失败时输出到 stderr,进程以 101 退出。
@@ -120,7 +124,7 @@ RUFFLE_HOST_CAPTURE_RECT 支持三种形式:
 | RUFFLE_HOST_CAPTURE_PATH | 区域截屏输出路径 | 截屏时必填且非空 |
 | RUFFLE_HOST_CAPTURE_RECT | 截屏区域规格(见上) | 未设置/空/full = 全屏 |
 | RUFFLE_HOST_TITLE | 对话框标题 | 未设置/空白 = Ruffle |
-| RUFFLE_HOST_COOKIE | 登录会话 Cookie 兜底(多对以分号分隔) | CLI --cookie 优先;trim 非空生效;绝不落日志 |
+| RUFFLE_HOST_COOKIE | 登录会话 Cookie(裸多对/单行或多行 Set-Cookie) | CLI --cookie 优先;trim 非空生效;裸对锚定 origin 根路径,Set-Cookie 保留 Domain/Path/Secure;绝不落日志 |
 | RUFFLE_AVM2_PROFILE | 启用 AVM2 逐帧剖析 | 默认关闭 |
 | RUFFLE_AVM2_PROFILE_FRAMES | 剖析保留帧数 | 仅剖析开启时有效 |
 | RUFFLE_BITMAP_BUDGET_MB | CPU 位图预算,单位 MB | 代码默认 192 |

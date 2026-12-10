@@ -2,8 +2,11 @@ use ruffle_core::context::UpdateContext;
 use ruffle_core::external::{ExternalInterfaceProvider, Value as ExternalValue};
 use url::Url;
 
+/// Dummy desktop ExternalInterface provider: reports available, echoes
+/// the embedding page URL for location.href queries, and returns
+/// Undefined (with a warning naming the method) for everything else.
 pub struct DesktopExternalInterfaceProvider {
-    pub spoof_url: Option<Url>,
+    pub page_url: Option<Url>,
 }
 
 fn is_location_href(code: &str) -> bool {
@@ -20,18 +23,18 @@ impl ExternalInterfaceProvider for DesktopExternalInterfaceProvider {
         name: &str,
         args: &[ExternalValue],
     ) -> ExternalValue {
-        if let Some(ref url) = self.spoof_url
-            // Check for e.g. "window.location.href.toString"
-            && let Some(name) = name.strip_suffix(".toString")
-            && is_location_href(name)
+        // Accept a bare location name as well as e.g. "window.location.href.toString".
+        let location_name = name.strip_suffix(".toString").unwrap_or(name);
+        if let Some(ref url) = self.page_url
+            && is_location_href(location_name)
         {
             return url.to_string().into();
         }
 
         if name == "eval" {
-            if let Some(ref url) = self.spoof_url
+            if let Some(ref url) = self.page_url
                 && let [ExternalValue::String(code)] = args
-                && is_location_href(code)
+                && is_location_href(code.strip_suffix(".toString").unwrap_or(code))
             {
                 return ExternalValue::String(url.to_string());
             }
@@ -48,5 +51,45 @@ impl ExternalInterfaceProvider for DesktopExternalInterfaceProvider {
 
     fn get_id(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopExternalInterfaceProvider, ExternalInterfaceProvider, ExternalValue, Url};
+    use ruffle_core::PlayerBuilder;
+
+    #[test]
+    fn dummy_provider_echoes_page_url_for_location_href() {
+        let page_url = Url::parse("https://example.com/page.html").unwrap();
+        let provider = DesktopExternalInterfaceProvider {
+            page_url: Some(page_url.clone()),
+        };
+        let empty_provider = DesktopExternalInterfaceProvider { page_url: None };
+        let player = PlayerBuilder::new().build();
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|uc| {
+            assert_eq!(
+                provider.call_method(uc, "window.location.href", &[]),
+                ExternalValue::String(page_url.to_string())
+            );
+            assert_eq!(
+                provider.call_method(
+                    uc,
+                    "eval",
+                    &[ExternalValue::String("document.location.href".to_string())]
+                ),
+                ExternalValue::String(page_url.to_string())
+            );
+            assert_eq!(
+                provider.call_method(uc, "someUnknownMethod", &[]),
+                ExternalValue::Undefined
+            );
+            // Without a page URL, location queries fall through to Undefined.
+            assert_eq!(
+                empty_provider.call_method(uc, "window.location.href", &[]),
+                ExternalValue::Undefined
+            );
+        });
     }
 }

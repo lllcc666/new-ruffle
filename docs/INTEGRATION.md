@@ -61,6 +61,10 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
    页面来源经 `--referer <page-url>` 传递,未设 `--spoof-url` 时引擎自动以 referer
    作为 `Security.pageDomain` 的页面来源;`--base` 只影响相对资源解析(取其目录)。
    仅加载本地补丁 SWF 时才用 `--spoof-url <线上SWF的URL>`。
+   页游若调用 `ExternalInterface` 而无 JS 桥,应同时传 `--dummy-external-interface`:
+   `available` 为 true,`window.location.href` 等 location 查询返回 `--referer` 的页面
+   地址(依次回退为 --spoof-url、实际 SWF URL),其余方法仅 warn 方法名并返回
+   undefined,不会抛 Error #2067;不要用 `--spoof-url <页面地址>` 代替该开关。
 
    Cookie 二选一传入(优先级:CLI `--cookie` > 环境变量 `RUFFLE_HOST_COOKIE`):
 
@@ -122,8 +126,12 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
 
 - Cookie 优先级:CLI `--cookie` > 环境变量 `RUFFLE_HOST_COOKIE`(trim 非空);
   desktop 侧在构造启动选项时解析,绝不输出到任何日志,也不进入 clap Opt;
-- 多对 Cookie(`a=1; b=2; c=3`)会逐项写入 Cookie Jar;单个 Set-Cookie 串
-  (含 Path/Domain/Expires/Max-Age/HttpOnly/Secure/SameSite 属性)保持原解析;
+- Cookie 支持三种标准格式(绝不落日志):
+  - 裸 `Cookie` 头多对(`a=1; b=2`):逐项写入并锚定 origin 根路径 `/`,
+    对整个源站任意路径发送,不再被困在电影所在目录下;
+  - 单行 `Set-Cookie`(含 Domain/Path/Expires/Max-Age/HttpOnly/Secure/SameSite):
+    按其 Domain 锚定存储,保留域作用域(父域跨子域、子域仅自身)与 Secure 限制;
+  - 多行 `Set-Cookie`(换行分隔,可带 `Set-Cookie:` 前缀):逐行同样处理。
 - `RUFFLE_HOST_TITLE`:对话框标题,trim 非空生效,否则默认 `Ruffle`;
 - `[ruffle-host-panic]`:嵌入模式未捕获 panic 的单行记录(pid、UTC/本地时间、
   位置、消息),写入 `RUFFLE_HOST_PANIC_LOG` 或 stderr,进程以 101 退出。

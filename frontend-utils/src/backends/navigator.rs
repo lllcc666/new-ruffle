@@ -66,16 +66,8 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     interface: I,
 }
 
-/// Add a `Cookie` request-header value to a cookie jar.
-///
-/// A standard `Cookie` header joins several `name=value` pairs with `;`
-/// (for example `a=1; b=2; c=3`). `Jar::add_cookie_str` parses a whole
-/// `Set-Cookie` string, so feeding it a multi-pair header would keep only
-/// the first pair and silently drop the rest. When the value contains no
-/// `Set-Cookie` attribute keywords, apply each `;`-separated pair on its
-/// own; a single pair and genuine `Set-Cookie` strings keep the original
-/// behavior.
-fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) {
+/// Whether a single cookie string carries `Set-Cookie` attribute keywords.
+fn looks_like_set_cookie(value: &str) -> bool {
     const SET_COOKIE_ATTRIBUTES: [&str; 7] = [
         "path=",
         "domain=",
@@ -86,20 +78,95 @@ fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) {
         "samesite=",
     ];
     let lower = value.to_ascii_lowercase();
-    let looks_like_set_cookie = SET_COOKIE_ATTRIBUTES
+    SET_COOKIE_ATTRIBUTES
         .iter()
-        .any(|attribute| lower.contains(attribute));
-    let segments: Vec<&str> = value
-        .split(';')
-        .map(str::trim)
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    if !looks_like_set_cookie && segments.len() > 1 {
-        for segment in segments {
-            jar.add_cookie_str(segment, url);
-        }
+        .any(|attribute| lower.contains(attribute))
+}
+
+/// The origin root URL (`<scheme>://<host>[:port]/`) used as an anchor.
+/// Cookies anchored here get the RFC 6265 default path `/` instead of
+/// being confined to the directory of the movie or base URL.
+fn origin_root_url(url: &Url) -> Url {
+    Url::parse(&format!("{}/", url.origin().ascii_serialization())).unwrap_or_else(|_| url.clone())
+}
+
+/// Strip an optional leading `Set-Cookie:` header prefix (case-insensitive).
+fn strip_set_cookie_prefix(line: &str) -> &str {
+    const PREFIX: &str = "set-cookie:";
+    if line.len() >= PREFIX.len() && line[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        line[PREFIX.len()..].trim_start()
     } else {
-        jar.add_cookie_str(value, url);
+        line
+    }
+}
+
+/// Extract the `Domain` attribute (if any) from a Set-Cookie line and
+/// build an anchor URL on that domain itself. Anchoring on the domain
+/// makes the cookie store accept the cookie and later send it to hosts
+/// matching the domain (the domain and its subdomains for a parent
+/// domain, only the exact host for a subdomain). The anchor is https
+/// when the cookie is `Secure` or the base URL is https, http otherwise.
+fn set_cookie_domain_anchor(line: &str, url: &Url) -> Option<Url> {
+    let mut domain = None;
+    let mut secure = false;
+    for attribute in line.split(';').skip(1) {
+        let attribute = attribute.trim();
+        if attribute.eq_ignore_ascii_case("secure") {
+            secure = true;
+        } else if let Some((name, value)) = attribute.split_once('=') {
+            if name.trim().eq_ignore_ascii_case("domain") {
+                domain = Some(value.trim().trim_start_matches('.').trim().to_owned());
+            }
+        }
+    }
+    let domain = domain.filter(|domain| !domain.is_empty())?;
+    let scheme = if secure || url.scheme() == "https" {
+        "https"
+    } else {
+        "http"
+    };
+    Url::parse(&format!("{scheme}://{domain}/")).ok()
+}
+
+/// Add one `Set-Cookie` line to the jar, anchored at its `Domain` when
+/// present and at the origin root otherwise.
+fn add_set_cookie_line(jar: &cookie::Jar, line: &str, url: &Url, origin_root: &Url) {
+    let anchor = set_cookie_domain_anchor(line, url).unwrap_or_else(|| origin_root.clone());
+    jar.add_cookie_str(line, &anchor);
+}
+
+/// Add a host-supplied cookie value to a cookie jar. Never logs the value.
+///
+/// Supported forms:
+/// - Multi-line: one `Set-Cookie` string per line (optional `Set-Cookie:`
+///   prefix). Each line keeps its `Domain`/`Path`/`Secure` semantics.
+/// - Single `Set-Cookie` string: same per-line handling.
+/// - Bare `Cookie` header (`a=1; b=2`): each pair is anchored at the
+///   origin root so it is sent on the whole origin, at any path.
+///
+/// `Jar::add_cookie_str` parses exactly one `Set-Cookie` string, so a
+/// multi-pair header fed to it wholesale would keep only the first pair.
+fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) {
+    let origin_root = origin_root_url(url);
+    if value.contains('\n') || value.contains('\r') {
+        for line in value.lines() {
+            let line = strip_set_cookie_prefix(line.trim());
+            if !line.is_empty() {
+                add_set_cookie_line(jar, line, url, &origin_root);
+            }
+        }
+        return;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    if looks_like_set_cookie(value) {
+        add_set_cookie_line(jar, value, url, &origin_root);
+    } else {
+        for segment in value.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            jar.add_cookie_str(segment, &origin_root);
+        }
     }
 }
 
@@ -859,5 +926,52 @@ mod cookie_header_tests {
         let jar = Jar::default();
         add_cookie_header_to_jar(&jar, "session=abc; Path=/; HttpOnly", &url);
         assert!(jar_header(&jar, &url).contains("session=abc"));
+    }
+
+    #[test]
+    fn bare_pairs_anchor_at_origin_root_and_escape_movie_directory() {
+        let jar = Jar::default();
+        let base = Url::parse("https://sub.example.com/dir/game.swf").unwrap();
+        add_cookie_header_to_jar(&jar, "a=1; b=2", &base);
+        let api = Url::parse("https://sub.example.com/api/auth").unwrap();
+        let header = jar_header(&jar, &api);
+        assert!(header.contains("a=1"), "missing a in {header:?}");
+        assert!(header.contains("b=2"), "missing b in {header:?}");
+        let root = Url::parse("https://sub.example.com/").unwrap();
+        assert!(jar_header(&jar, &root).contains("a=1"));
+    }
+
+    #[test]
+    fn multiline_set_cookie_keeps_domain_path_and_secure_scopes() {
+        let jar = Jar::default();
+        let base = Url::parse("https://sub.example.com/dir/game.swf").unwrap();
+        add_cookie_header_to_jar(
+            &jar,
+            "Set-Cookie: session=xyz; Domain=.example.com; Path=/\ntoken=abc; Domain=.example.com; Path=/; Secure",
+            &base,
+        );
+        let sub_api = Url::parse("https://sub.example.com/api").unwrap();
+        let header = jar_header(&jar, &sub_api);
+        assert!(header.contains("session=xyz"), "session missing in {header:?}");
+        assert!(header.contains("token=abc"), "token missing in {header:?}");
+        let login = Url::parse("https://login.example.com/check").unwrap();
+        let header = jar_header(&jar, &login);
+        assert!(header.contains("session=xyz"), "session missing in {header:?}");
+        assert!(header.contains("token=abc"), "token missing in {header:?}");
+        let http_api = Url::parse("http://sub.example.com/api").unwrap();
+        let header = jar_header(&jar, &http_api);
+        assert!(header.contains("session=xyz"), "session missing in {header:?}");
+        assert!(!header.contains("token=abc"), "secure token leaked over http: {header:?}");
+    }
+
+    #[test]
+    fn multiline_set_cookie_subdomain_domain_does_not_leak_to_siblings() {
+        let jar = Jar::default();
+        let base = Url::parse("https://sub.example.com/dir/game.swf").unwrap();
+        add_cookie_header_to_jar(&jar, "auth=1; Domain=auth.example.com; Path=/", &base);
+        let auth = Url::parse("https://auth.example.com/verify").unwrap();
+        assert!(jar_header(&jar, &auth).contains("auth=1"));
+        let other = Url::parse("https://other.example.com/verify").unwrap();
+        assert!(!jar_header(&jar, &other).contains("auth=1"));
     }
 }

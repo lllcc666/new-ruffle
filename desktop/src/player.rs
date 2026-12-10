@@ -310,7 +310,8 @@ impl ActivePlayer {
 
         if opt.player.dummy_external_interface.unwrap_or_default() {
             builder = builder.with_external_interface(Box::new(DesktopExternalInterfaceProvider {
-                spoof_url: opt.player.spoof_url.clone(),
+                page_url: resolve_page_url(&opt.player.spoof_url, &opt.player.referer)
+                    .or(Some(movie_url.clone())),
             }));
         }
 
