@@ -64,6 +64,15 @@ fn resolve_host_cookie(cli_cookie: Option<String>, env_cookie: Option<String>) -
     cli_cookie.or_else(|| env_cookie.filter(|value| !value.trim().is_empty()))
 }
 
+/// Resolve a host-supplied User-Agent override: a nonblank
+/// RUFFLE_HOST_USER_AGENT value (trimmed) wins; otherwise None keeps
+/// the navigator's default User-Agent.
+fn resolve_host_user_agent(env_value: Option<String>) -> Option<String> {
+    env_value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// Resolve the page URL reported to the movie (Security.pageDomain): an
 /// explicit spoof URL wins; otherwise fall back to the referer so a
 /// directly loaded remote movie still reports the embedding page origin
@@ -249,6 +258,7 @@ impl ActivePlayer {
                 .unwrap_or_else(|| movie_url.clone()),
             opt.player.referer.clone(),
             opt.player.cookie.clone(),
+            resolve_host_user_agent(std::env::var("RUFFLE_HOST_USER_AGENT").ok()),
             future_spawner,
             opt.proxy.clone(),
             opt.player.upgrade_to_https.unwrap_or_default(),
@@ -602,7 +612,7 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Url, resolve_host_cookie, resolve_page_url, window_title};
+    use super::{Url, resolve_host_cookie, resolve_host_user_agent, resolve_page_url, window_title};
 
     #[test]
     fn custom_window_title() {
@@ -662,5 +672,15 @@ mod tests {
         assert_eq!(resolve_page_url(&spoof, &referer), spoof);
         assert_eq!(resolve_page_url(&None, &referer), referer);
         assert_eq!(resolve_page_url(&None, &None), None);
+    }
+
+    #[test]
+    fn host_user_agent_env_is_trimmed_and_nonblank_only() {
+        assert_eq!(
+            resolve_host_user_agent(Some("  Mozilla/5.0 Custom  ".to_string())),
+            Some("Mozilla/5.0 Custom".to_string())
+        );
+        assert_eq!(resolve_host_user_agent(Some("   ".to_string())), None);
+        assert_eq!(resolve_host_user_agent(None), None);
     }
 }

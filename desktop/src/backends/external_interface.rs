@@ -9,6 +9,16 @@ pub struct DesktopExternalInterfaceProvider {
     pub page_url: Option<Url>,
 }
 
+fn http_log_enabled() -> bool {
+    match std::env::var("RUFFLE_LOG_HTTP") {
+        Ok(value) => {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("1") || value.eq_ignore_ascii_case("true")
+        }
+        Err(_) => false,
+    }
+}
+
 fn is_location_href(code: &str) -> bool {
     matches!(
         code,
@@ -28,6 +38,9 @@ impl ExternalInterfaceProvider for DesktopExternalInterfaceProvider {
         if let Some(ref url) = self.page_url
             && is_location_href(location_name)
         {
+            if http_log_enabled() {
+                tracing::info!("ExternalInterface echoed page_url for method: {name}");
+            }
             return url.to_string().into();
         }
 
@@ -36,6 +49,9 @@ impl ExternalInterfaceProvider for DesktopExternalInterfaceProvider {
                 && let [ExternalValue::String(code)] = args
                 && is_location_href(code.strip_suffix(".toString").unwrap_or(code))
             {
+                if http_log_enabled() {
+                    tracing::info!("ExternalInterface echoed page_url for method: {name}");
+                }
                 return ExternalValue::String(url.to_string());
             }
 

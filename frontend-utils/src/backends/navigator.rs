@@ -130,9 +130,49 @@ fn set_cookie_domain_anchor(line: &str, url: &Url) -> Option<Url> {
 
 /// Add one `Set-Cookie` line to the jar, anchored at its `Domain` when
 /// present and at the origin root otherwise.
-fn add_set_cookie_line(jar: &cookie::Jar, line: &str, url: &Url, origin_root: &Url) {
+fn add_set_cookie_line(jar: &cookie::Jar, line: &str, url: &Url, origin_root: &Url) -> bool {
+    if !cookie_candidate_accepted(line) {
+        return false;
+    }
     let anchor = set_cookie_domain_anchor(line, url).unwrap_or_else(|| origin_root.clone());
     jar.add_cookie_str(line, &anchor);
+    true
+}
+
+/// Whether a single cookie candidate passes the cookie parser's only
+/// rejection rules (a present name=value pair with a non-empty name;
+/// see the cookie crate's parse errors MissingPair/EmptyName). Attribute
+/// problems are ignored by the parser, never fatal.
+fn cookie_candidate_accepted(candidate: &str) -> bool {
+    let first = candidate.split(';').next().unwrap_or("");
+    match first.split_once('=') {
+        Some((name, _value)) => !name.trim().is_empty(),
+        None => false,
+    }
+}
+
+/// Format a URL for diagnostic logs with all credential-bearing and
+/// request-specific parts removed: scheme, host, and path only. This
+/// strips userinfo, query string, and fragment by construction.
+fn sanitize_url_for_log(url: &Url) -> String {
+    format!(
+        "{}://{}{}",
+        url.scheme(),
+        url.host_str().unwrap_or(""),
+        url.path()
+    )
+}
+
+/// Whether verbose HTTP diagnostics are enabled via RUFFLE_LOG_HTTP
+/// (accepts 1 or true, case-insensitive, surrounding space ignored).
+fn http_log_enabled() -> bool {
+    match std::env::var("RUFFLE_LOG_HTTP") {
+        Ok(value) => {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("1") || value.eq_ignore_ascii_case("true")
+        }
+        Err(_) => false,
+    }
 }
 
 /// Add a host-supplied cookie value to a cookie jar. Never logs the value.
@@ -146,28 +186,47 @@ fn add_set_cookie_line(jar: &cookie::Jar, line: &str, url: &Url, origin_root: &U
 ///
 /// `Jar::add_cookie_str` parses exactly one `Set-Cookie` string, so a
 /// multi-pair header fed to it wholesale would keep only the first pair.
-fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) {
+/// Returns (loaded, skipped) counts: candidates submitted to the jar
+/// after passing the parser's acceptance rules, and candidates rejected
+/// outright. Counts only - never the cookie material itself.
+fn add_cookie_header_to_jar(jar: &cookie::Jar, value: &str, url: &Url) -> (usize, usize) {
     let origin_root = origin_root_url(url);
+    let mut loaded = 0usize;
+    let mut skipped = 0usize;
     if value.contains('\n') || value.contains('\r') {
         for line in value.lines() {
             let line = strip_set_cookie_prefix(line.trim());
             if !line.is_empty() {
-                add_set_cookie_line(jar, line, url, &origin_root);
+                if add_set_cookie_line(jar, line, url, &origin_root) {
+                    loaded += 1;
+                } else {
+                    skipped += 1;
+                }
             }
         }
-        return;
+        return (loaded, skipped);
     }
     let value = value.trim();
     if value.is_empty() {
-        return;
+        return (loaded, skipped);
     }
     if looks_like_set_cookie(value) {
-        add_set_cookie_line(jar, value, url, &origin_root);
+        if add_set_cookie_line(jar, value, url, &origin_root) {
+            loaded += 1;
+        } else {
+            skipped += 1;
+        }
     } else {
         for segment in value.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            jar.add_cookie_str(segment, &origin_root);
+            if cookie_candidate_accepted(segment) {
+                jar.add_cookie_str(segment, &origin_root);
+                loaded += 1;
+            } else {
+                skipped += 1;
+            }
         }
     }
+    (loaded, skipped)
 }
 
 impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F, I> {
@@ -177,6 +236,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
         mut base_url: Url,
         referer: Option<Url>,
         cookie: Option<String>,
+        user_agent: Option<String>,
         future_spawner: F,
         proxy: Option<Url>,
         upgrade_to_https: bool,
@@ -185,13 +245,14 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
         content: Rc<PlayingContent>,
         interface: I,
     ) -> Self {
+        let user_agent = user_agent
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| {
+                concat!("Ruffle/", env!("CARGO_PKG_VERSION"), " (https://ruffle.rs)").to_owned()
+            });
         let mut builder = reqwest::ClientBuilder::new()
             .cookie_store(true)
-            .user_agent(concat!(
-                "Ruffle/",
-                env!("CARGO_PKG_VERSION"),
-                " (https://ruffle.rs)"
-            ));
+            .user_agent(user_agent);
 
         if let Some(referer) = referer {
             let mut headers = header::HeaderMap::new();
@@ -201,7 +262,8 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
 
         if let Some(cookie) = cookie {
             let cookie_jar = cookie::Jar::default();
-            add_cookie_header_to_jar(&cookie_jar, &cookie, &base_url);
+            let (loaded, skipped) = add_cookie_header_to_jar(&cookie_jar, &cookie, &base_url);
+            tracing::info!("Loaded {loaded} host cookie(s) into navigator jar (skipped={skipped})");
             let cookie_store = std::sync::Arc::new(cookie_jar);
             builder = builder.cookie_provider(cookie_store)
         }
@@ -299,6 +361,11 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         };
 
         let client = self.client.clone();
+        let method_label = match request.method() {
+            NavigationMethod::Get => "GET",
+            NavigationMethod::Post => "POST",
+        };
+        let sanitized_url = sanitize_url_for_log(&processed_url);
 
         match processed_url.scheme() {
             "file" => {
@@ -340,7 +407,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 for (name, val) in request.headers().iter() {
                     request_builder = request_builder.header(name, val);
                 }
-                request_builder = request_builder.header("Content-Type", &mime);
+                if !mime.is_empty() {
+                    request_builder = request_builder.header("Content-Type", &mime);
+                }
 
                 request_builder = request_builder.body(body_data);
 
@@ -350,6 +419,24 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                     } else {
                         Error::FetchError(e.to_string())
                     };
+                    // Sanitized diagnostics only: never the raw reqwest
+                    // error, whose Display may embed the full URL.
+                    let err_kind = if e.is_connect() {
+                        "connect"
+                    } else if e.is_timeout() {
+                        "timeout"
+                    } else if e.is_redirect() {
+                        "redirect"
+                    } else if e.is_body() {
+                        "body"
+                    } else if e.is_decode() {
+                        "decode"
+                    } else {
+                        "request"
+                    };
+                    tracing::warn!(
+                        "HTTP fetch failed: method={method_label} url={sanitized_url} err={err_kind}"
+                    );
                     ErrorResponse {
                         url: processed_url.to_string(),
                         error: inner,
@@ -365,6 +452,10 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 let status = response.status().as_u16();
                 let redirected = *response.url() != processed_url;
                 if !response.status().is_success() {
+                    tracing::warn!(
+                        "HTTP fetch non-2xx: method={method_label} status={status} url={}",
+                        sanitize_url_for_log(response.url())
+                    );
                     let error = Error::HttpNotOk(
                         format!("Got {}", response.status()),
                         status,
@@ -372,6 +463,14 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                         response.content_length().unwrap_or_default(),
                     );
                     return Err(ErrorResponse { url, error });
+                }
+
+                if http_log_enabled() {
+                    tracing::info!(
+                        "HTTP fetch ok: method={method_label} status={status} url={} bytes={:?}",
+                        sanitize_url_for_log(response.url()),
+                        response.content_length()
+                    );
                 }
 
                 let response: Box<dyn SuccessResponse> = Box::new(Response {
@@ -675,6 +774,7 @@ mod tests {
             url.clone(),
             None,
             None,
+            None,
             TestFutureSpawner,
             None,
             false,
@@ -894,7 +994,7 @@ mod tests {
 #[cfg(test)]
 mod cookie_header_tests {
     use super::{
-        Url, add_cookie_header_to_jar,
+        Url, add_cookie_header_to_jar, sanitize_url_for_log,
         cookie::{CookieStore, Jar},
     };
 
@@ -973,5 +1073,33 @@ mod cookie_header_tests {
         assert!(jar_header(&jar, &auth).contains("auth=1"));
         let other = Url::parse("https://other.example.com/verify").unwrap();
         assert!(!jar_header(&jar, &other).contains("auth=1"));
+    }
+
+    #[test]
+    fn sanitize_url_for_log_strips_userinfo_port_query_and_fragment() {
+        let url = Url::parse("https://user:pass@sub.example.com:8443/dir/page.html?token=secret#frag").unwrap();
+        assert_eq!(
+            sanitize_url_for_log(&url),
+            "https://sub.example.com/dir/page.html"
+        );
+    }
+
+    #[test]
+    fn add_cookie_header_to_jar_reports_precise_loaded_and_skipped_counts() {
+        let jar = Jar::default();
+        let base = Url::parse("https://sub.example.com/dir/game.swf").unwrap();
+        assert_eq!(
+            add_cookie_header_to_jar(&jar, "a=1; bad-token; b=2", &base),
+            (2, 1)
+        );
+        assert_eq!(
+            add_cookie_header_to_jar(
+                &jar,
+                "x=1; Path=/\ngarbage\nSet-Cookie: y=2; Domain=.example.com; Path=/",
+                &base
+            ),
+            (2, 1)
+        );
+        assert_eq!(add_cookie_header_to_jar(&jar, "   ", &base), (0, 0));
     }
 }

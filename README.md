@@ -124,7 +124,9 @@ RUFFLE_HOST_CAPTURE_RECT 支持三种形式:
 | RUFFLE_HOST_CAPTURE_PATH | 区域截屏输出路径 | 截屏时必填且非空 |
 | RUFFLE_HOST_CAPTURE_RECT | 截屏区域规格(见上) | 未设置/空/full = 全屏 |
 | RUFFLE_HOST_TITLE | 对话框标题 | 未设置/空白 = Ruffle |
-| RUFFLE_HOST_COOKIE | 登录会话 Cookie(裸多对/单行或多行 Set-Cookie) | CLI --cookie 优先;trim 非空生效;裸对锚定 origin 根路径,Set-Cookie 保留 Domain/Path/Secure;绝不落日志 |
+| RUFFLE_HOST_COOKIE | 登录会话 Cookie(裸多对/单行或多行 Set-Cookie) | CLI --cookie 优先;trim 非空生效;裸对锚定 origin 根路径,Set-Cookie 保留 Domain/Path/Secure;仅计数入日志 |
+| RUFFLE_HOST_USER_AGENT | 覆盖默认 User-Agent | trim 非空生效;未设置保持默认 `Ruffle/<版本> (https://ruffle.rs)` |
+| RUFFLE_LOG_HTTP | HTTP 脱敏诊断开关(1/true) | 开启后成功请求也打 info;失败与非 2xx 始终 warn;只记方法/状态码/无查询串 URL |
 | RUFFLE_AVM2_PROFILE | 启用 AVM2 逐帧剖析 | 默认关闭 |
 | RUFFLE_AVM2_PROFILE_FRAMES | 剖析保留帧数 | 仅剖析开启时有效 |
 | RUFFLE_BITMAP_BUDGET_MB | CPU 位图预算,单位 MB | 代码默认 192 |
