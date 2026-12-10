@@ -53,7 +53,7 @@ pwsh -NoProfile -File scripts/import-env.ps1 -Check
 ## 4. 跨项目接入入口
 
 - 模式 A(本地 SWF 桌面客户端)与模式 B(在线网页 Flash 游戏桌面客户端,
-  WebView2 登录交接)的完整步骤、IPC 协议、21 个环境变量表、构建复用与
+  WebView2 登录交接)的完整步骤、IPC 协议、22 个环境变量表、构建复用与
   provenance 校验、以及可直接复制到任意游戏仓的接入规范模板:
   见 docs/INTEGRATION.md。
 - 引擎功能与参数总览见 README.md。

@@ -321,6 +321,47 @@ impl Opt {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{Opt, Parser};
+
+    #[test]
+    fn attached_and_separate_p_forms_parse_equivalently() {
+        let attached = Opt::try_parse_from([
+            "ruffle_desktop",
+            "-Pfoo=bar",
+            "-Pbaz=1=2",
+            "https://example.com/a.swf?q=9",
+        ])
+        .unwrap();
+        let separate = Opt::try_parse_from([
+            "ruffle_desktop",
+            "-P",
+            "foo=bar",
+            "-P",
+            "baz=1=2",
+            "https://example.com/a.swf?q=9",
+        ])
+        .unwrap();
+        assert_eq!(
+            attached.parameters().collect::<Vec<_>>(),
+            separate.parameters().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            attached.parameters().collect::<Vec<_>>(),
+            vec![
+                ("foo".to_string(), "bar".to_string()),
+                ("baz".to_string(), "1=2".to_string()),
+            ]
+        );
+        assert_eq!(attached.movie_url, separate.movie_url);
+        assert_eq!(
+            attached.movie_url.expect("movie url").query(),
+            Some("q=9")
+        );
+    }
+}
+
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, clap::ValueEnum)]
 pub enum GameModePreference {
     #[default]

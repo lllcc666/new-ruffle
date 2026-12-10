@@ -73,6 +73,48 @@ fn resolve_host_user_agent(env_value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Resolve a host-supplied ExternalInterface object ID: a nonblank
+/// RUFFLE_HOST_OBJECT_ID value (trimmed) wins; otherwise None
+/// (ExternalInterface.objectID then reports null).
+fn resolve_host_object_id(env_value: Option<String>) -> Option<String> {
+    env_value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Whether verbose HTTP diagnostics are enabled via RUFFLE_LOG_HTTP
+/// (accepts 1 or true, case-insensitive, surrounding space ignored).
+fn http_log_enabled() -> bool {
+    match std::env::var("RUFFLE_LOG_HTTP") {
+        Ok(value) => {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("1") || value.eq_ignore_ascii_case("true")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Sanitize parameter key names for diagnostic logs: only short plain
+/// identifier-like keys survive verbatim; everything else becomes
+/// <other>. Callers pass key names only - values never reach this helper
+/// and are never logged.
+fn sanitize_param_key_names(keys: impl IntoIterator<Item = String>) -> Vec<String> {
+    keys.into_iter()
+        .map(|key| {
+            if !key.is_empty()
+                && key.len() <= 32
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+            {
+                key
+            } else {
+                "<other>".to_owned()
+            }
+        })
+        .collect()
+}
+
 /// Resolve the page URL reported to the movie (Security.pageDomain): an
 /// explicit spoof URL wins; otherwise fall back to the referer so a
 /// directly loaded remote movie still reports the embedding page origin
@@ -322,6 +364,10 @@ impl ActivePlayer {
             builder = builder.with_external_interface(Box::new(DesktopExternalInterfaceProvider {
                 page_url: resolve_page_url(&opt.player.spoof_url, &opt.player.referer)
                     .or(Some(movie_url.clone())),
+                object_id: resolve_host_object_id(
+                    std::env::var("RUFFLE_HOST_OBJECT_ID").ok(),
+                ),
+                logged_object_id: std::sync::atomic::AtomicBool::new(false),
             }));
         }
 
@@ -396,6 +442,18 @@ impl ActivePlayer {
             CALLSTACK.with(|callstack| {
                 *callstack.borrow_mut() = Some(player_lock.callstack());
             });
+            if http_log_enabled() {
+                let cli_keys = sanitize_param_key_names(
+                    opt.player.parameters.iter().map(|(key, _value)| key.clone()),
+                );
+                let url_query_keys = sanitize_param_key_names(
+                    movie_url.query_pairs().map(|(key, _value)| key.into_owned()),
+                );
+                tracing::info!(
+                    "Root movie params: cli_keys={cli_keys:?}, url_query_keys={url_query_keys:?}"
+                );
+            }
+
             player_lock.fetch_root_movie(
                 movie_url.to_string(),
                 opt.player.parameters.to_owned(),
@@ -612,7 +670,10 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Url, resolve_host_cookie, resolve_host_user_agent, resolve_page_url, window_title};
+    use super::{
+        Url, resolve_host_cookie, resolve_host_object_id, resolve_host_user_agent,
+        resolve_page_url, sanitize_param_key_names, window_title,
+    };
 
     #[test]
     fn custom_window_title() {
@@ -682,5 +743,29 @@ mod tests {
         );
         assert_eq!(resolve_host_user_agent(Some("   ".to_string())), None);
         assert_eq!(resolve_host_user_agent(None), None);
+    }
+
+    #[test]
+    fn host_object_id_env_is_trimmed_and_nonblank_only() {
+        assert_eq!(
+            resolve_host_object_id(Some("  gameSwf  ".to_string())),
+            Some("gameSwf".to_string())
+        );
+        assert_eq!(resolve_host_object_id(Some("   ".to_string())), None);
+        assert_eq!(resolve_host_object_id(None), None);
+    }
+
+    #[test]
+    fn sanitize_param_key_names_keeps_plain_keys_and_masks_the_rest() {
+        let long_key = "x".repeat(33);
+        let sanitized = sanitize_param_key_names(
+            ["good_key", "also-ok.1", "has space", "", long_key.as_str(), "s3cr3t-key"]
+                .into_iter()
+                .map(|key| key.to_string()),
+        );
+        assert_eq!(
+            sanitized,
+            vec!["good_key", "also-ok.1", "<other>", "<other>", "<other>", "s3cr3t-key"]
+        );
     }
 }

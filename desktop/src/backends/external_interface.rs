@@ -7,6 +7,8 @@ use url::Url;
 /// Undefined (with a warning naming the method) for everything else.
 pub struct DesktopExternalInterfaceProvider {
     pub page_url: Option<Url>,
+    pub object_id: Option<String>,
+    pub logged_object_id: std::sync::atomic::AtomicBool,
 }
 
 fn http_log_enabled() -> bool {
@@ -63,10 +65,24 @@ impl ExternalInterfaceProvider for DesktopExternalInterfaceProvider {
         ExternalValue::Undefined
     }
 
-    fn on_callback_available(&self, _name: &str) {}
+    fn on_callback_available(&self, name: &str) {
+        if http_log_enabled() {
+            tracing::info!("ExternalInterface callback registered: {name}");
+        }
+    }
 
     fn get_id(&self) -> Option<String> {
-        None
+        if http_log_enabled()
+            && !self
+                .logged_object_id
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::info!(
+                "ExternalInterface.objectID queried (present={})",
+                self.object_id.is_some()
+            );
+        }
+        self.object_id.clone()
     }
 }
 
@@ -80,8 +96,16 @@ mod tests {
         let page_url = Url::parse("https://example.com/page.html").unwrap();
         let provider = DesktopExternalInterfaceProvider {
             page_url: Some(page_url.clone()),
+            object_id: Some("gameSwf".to_string()),
+            logged_object_id: std::sync::atomic::AtomicBool::new(false),
         };
-        let empty_provider = DesktopExternalInterfaceProvider { page_url: None };
+        let empty_provider = DesktopExternalInterfaceProvider {
+            page_url: None,
+            object_id: None,
+            logged_object_id: std::sync::atomic::AtomicBool::new(false),
+        };
+        assert_eq!(provider.get_id(), Some("gameSwf".to_string()));
+        assert_eq!(empty_provider.get_id(), None);
         let player = PlayerBuilder::new().build();
         let mut player = player.lock().unwrap();
         player.mutate_with_update_context(|uc| {

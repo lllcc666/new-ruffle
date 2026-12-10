@@ -13,6 +13,7 @@ package flash.net {
     import flash.events.IOErrorEvent;
     import flash.events.ProgressEvent;
     import flash.events.SecurityErrorEvent;
+    import flash.errors.EOFError;
 
     public class URLStream extends EventDispatcher implements IDataInput {
         private var _endian:String = Endian.BIG_ENDIAN;
@@ -39,7 +40,9 @@ package flash.net {
             });
             this._loader.addEventListener(Event.COMPLETE, function(e:*):void {
                 self._loading = false;
-                self._loader.data.endian = self._endian;
+                if (self._loader.data) {
+                    self._loader.data.endian = self._endian;
+                }
                 self.dispatchEvent(new Event(Event.COMPLETE));
             });
             this._loader.addEventListener(IOErrorEvent.IO_ERROR, function(e:*):void {
@@ -51,7 +54,9 @@ package flash.net {
                 self.dispatchEvent(new SecurityErrorEvent(SecurityErrorEvent.SECURITY_ERROR));
             });
             this._loader.addEventListener(ProgressEvent.PROGRESS, function(e:*):void {
-                self._loader.data.endian = self._endian;
+                if (self._loader.data) {
+                    self._loader.data.endian = self._endian;
+                }
                 self.dispatchEvent(new ProgressEvent(ProgressEvent.PROGRESS, false, false, e.bytesLoaded, e.bytesTotal));
             });
             this._loader.addEventListener(HTTPStatusEvent.HTTP_STATUS, function(e:*):void {
@@ -86,6 +91,9 @@ package flash.net {
         }
 
         public function load(request:URLRequest):void {
+            // Drop any buffer from a previous load so reads during this
+            // load cannot observe stale bytes from the earlier stream.
+            this._loader.data = null;
             this._loader.load(request);
             this._loading = true;
             this._connected = true;
@@ -100,6 +108,14 @@ package flash.net {
             this._connected = false;
         }
 
+        private function dataOrThrow():ByteArray {
+            var data:ByteArray = this._loader.data as ByteArray;
+            if (data == null) {
+                throw new EOFError("Error #2030: End of file was encountered.", 2030);
+            }
+            return data;
+        }
+
         public function get objectEncoding():uint {
             stub_getter("flash.net.URLStream", "objectEncoding");
             return 0;
@@ -109,59 +125,59 @@ package flash.net {
         }
 
         public function readBoolean():Boolean {
-            return this._loader.data.readBoolean();
+            return this.dataOrThrow().readBoolean();
         }
 
         public function readByte():int {
-            return this._loader.data.readByte();
+            return this.dataOrThrow().readByte();
         }
 
         public function readBytes(bytes:ByteArray, offset:uint = 0, length:uint = 0):void {
-            this._loader.data.readBytes(bytes, offset, length);
+            this.dataOrThrow().readBytes(bytes, offset, length);
         }
 
         public function readDouble():Number {
-            return this._loader.data.readDouble();
+            return this.dataOrThrow().readDouble();
         }
 
         public function readFloat():Number {
-            return this._loader.data.readFloat();
+            return this.dataOrThrow().readFloat();
         }
 
         public function readInt():int {
-            return this._loader.data.readInt();
+            return this.dataOrThrow().readInt();
         }
 
         public function readMultiByte(length:uint, charSet:String):String {
-            return this._loader.data.readMultiByte(length, charSet);
+            return this.dataOrThrow().readMultiByte(length, charSet);
         }
 
         public function readObject():* {
-            return this._loader.data.readObject();
+            return this.dataOrThrow().readObject();
         }
 
         public function readShort():int {
-            return this._loader.data.readShort();
+            return this.dataOrThrow().readShort();
         }
 
         public function readUnsignedByte():uint {
-            return this._loader.data.readUnsignedByte();
+            return this.dataOrThrow().readUnsignedByte();
         }
 
         public function readUnsignedInt():uint {
-            return this._loader.data.readUnsignedInt();
+            return this.dataOrThrow().readUnsignedInt();
         }
 
         public function readUnsignedShort():uint {
-            return this._loader.data.readUnsignedShort();
+            return this.dataOrThrow().readUnsignedShort();
         }
 
         public function readUTF():String {
-            return this._loader.data.readUTF();
+            return this.dataOrThrow().readUTF();
         }
 
         public function readUTFBytes(length:uint):String {
-            return this._loader.data.readUTFBytes(length);
+            return this.dataOrThrow().readUTFBytes(length);
         }
     }
 }

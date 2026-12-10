@@ -19,6 +19,7 @@ if (-not $env:CARGO_TARGET_DIR) {
 # $env:RUFFLE_HOST_COOKIE = "name1=value1; name2=value2"
 # $env:RUFFLE_HOST_USER_AGENT = "Mozilla/5.0 ..."
 # $env:RUFFLE_LOG_HTTP = "1"
+# $env:RUFFLE_HOST_OBJECT_ID = "gameSwf"
 if (-not $env:PATH -or (($env:PATH -split ";") -notcontains "C:\path\to\rustup-bin")) {
     $env:PATH = "C:\path\to\rustup-bin;" + $env:PATH
 }
