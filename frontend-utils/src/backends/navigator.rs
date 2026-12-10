@@ -537,9 +537,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                     let action = SocketAction::Connect(handle, ConnectionState::Failed);
                     let _ = send_action(&sender, action).await;
 
-                    tracing::warn!(
-                        "SWF tried to open a socket, but opening a socket is not allowed"
-                    );
+                    tracing::warn!("TCP socket connection denied by policy: {host}:{port}");
 
                     return;
                 }

@@ -94,23 +94,32 @@ fn http_log_enabled() -> bool {
     }
 }
 
-/// Sanitize parameter key names for diagnostic logs: only short plain
-/// identifier-like keys survive verbatim; everything else becomes
-/// <other>. Callers pass key names only - values never reach this helper
-/// and are never logged.
-fn sanitize_param_key_names(keys: impl IntoIterator<Item = String>) -> Vec<String> {
-    keys.into_iter()
-        .map(|key| {
-            if !key.is_empty()
+/// Summarize parameter shapes for diagnostic logs: safe key names are
+/// kept verbatim, other keys become <other>, and each value contributes
+/// only its length plus 0/1 presence flags for '=', '&', '%' and '+'.
+/// No value character is ever included in the output.
+fn summarize_param_shapes(params: &[(String, String)]) -> Vec<String> {
+    params
+        .iter()
+        .map(|(key, value)| {
+            let safe_key = if !key.is_empty()
                 && key.len() <= 32
                 && key
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
             {
-                key
+                key.as_str()
             } else {
-                "<other>".to_owned()
-            }
+                "<other>"
+            };
+            format!(
+                "{safe_key}(len={},eq={},amp={},pct={},plus={})",
+                value.len(),
+                value.contains('=') as u8,
+                value.contains('&') as u8,
+                value.contains('%') as u8,
+                value.contains('+') as u8
+            )
         })
         .collect()
 }
@@ -443,14 +452,14 @@ impl ActivePlayer {
                 *callstack.borrow_mut() = Some(player_lock.callstack());
             });
             if http_log_enabled() {
-                let cli_keys = sanitize_param_key_names(
-                    opt.player.parameters.iter().map(|(key, _value)| key.clone()),
-                );
-                let url_query_keys = sanitize_param_key_names(
-                    movie_url.query_pairs().map(|(key, _value)| key.into_owned()),
-                );
+                let cli_shapes = summarize_param_shapes(&opt.player.parameters);
+                let url_query_pairs: Vec<(String, String)> = movie_url
+                    .query_pairs()
+                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                    .collect();
+                let url_query_shapes = summarize_param_shapes(&url_query_pairs);
                 tracing::info!(
-                    "Root movie params: cli_keys={cli_keys:?}, url_query_keys={url_query_keys:?}"
+                    "Root movie params: cli={cli_shapes:?}, url_query={url_query_shapes:?}"
                 );
             }
 
@@ -672,7 +681,7 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 mod tests {
     use super::{
         Url, resolve_host_cookie, resolve_host_object_id, resolve_host_user_agent,
-        resolve_page_url, sanitize_param_key_names, window_title,
+        resolve_page_url, summarize_param_shapes, window_title,
     };
 
     #[test]
@@ -756,16 +765,25 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_param_key_names_keeps_plain_keys_and_masks_the_rest() {
+    fn summarize_param_shapes_reports_lengths_and_flags_without_values() {
         let long_key = "x".repeat(33);
-        let sanitized = sanitize_param_key_names(
-            ["good_key", "also-ok.1", "has space", "", long_key.as_str(), "s3cr3t-key"]
-                .into_iter()
-                .map(|key| key.to_string()),
-        );
+        let summary = summarize_param_shapes(&[
+            ("good".to_string(), "a=b&c%d+e".to_string()),
+            ("bad key".to_string(), "secretvalue".to_string()),
+            (long_key, String::new()),
+            ("also-ok.1".to_string(), "plain".to_string()),
+        ]);
         assert_eq!(
-            sanitized,
-            vec!["good_key", "also-ok.1", "<other>", "<other>", "<other>", "s3cr3t-key"]
+            summary,
+            vec![
+                "good(len=9,eq=1,amp=1,pct=1,plus=1)",
+                "<other>(len=11,eq=0,amp=0,pct=0,plus=0)",
+                "<other>(len=0,eq=0,amp=0,pct=0,plus=0)",
+                "also-ok.1(len=5,eq=0,amp=0,pct=0,plus=0)",
+            ]
         );
+        let joined = summary.join(" ");
+        assert!(!joined.contains("secretvalue"));
+        assert!(!joined.contains("plain"));
     }
 }
