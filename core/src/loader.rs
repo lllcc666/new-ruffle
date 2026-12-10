@@ -3054,3 +3054,42 @@ pub fn upload_file<'gc>(
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::avm2::object::ScriptObject;
+    use crate::player::PlayerBuilder;
+
+    #[test]
+    fn cancel_url_loader_without_active_load_returns_false() {
+        let player = PlayerBuilder::new().build();
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|uc| {
+            let object = ScriptObject::new_object(uc);
+            assert!(!uc.load_manager.cancel_url_loader(object));
+        });
+    }
+
+    #[test]
+    fn cancel_url_loader_cancels_active_load_once_and_restart_is_unaffected() {
+        let player = PlayerBuilder::new().build();
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|uc| {
+            let object = ScriptObject::new_object(uc);
+
+            let cancelled = uc.load_manager.start_url_loader(object);
+            assert!(!cancelled.is_closed());
+            assert!(uc.load_manager.cancel_url_loader(object));
+            assert!(cancelled.is_closed());
+
+            // A second cancel (e.g. close() after completion) finds nothing.
+            assert!(!uc.load_manager.cancel_url_loader(object));
+
+            // A fresh load after cancellation is unaffected by the old cancel.
+            let restarted = uc.load_manager.start_url_loader(object);
+            assert!(!restarted.is_closed());
+            assert!(uc.load_manager.cancel_url_loader(object));
+            assert!(restarted.is_closed());
+        });
+    }
+}

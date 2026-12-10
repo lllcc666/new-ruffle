@@ -1,7 +1,7 @@
 //! `flash.net.URLLoader` native function definitions
 
 use crate::avm2::activation::Activation;
-use crate::avm2::error::{make_error_2029, make_error_2146};
+use crate::avm2::error::make_error_2146;
 use crate::avm2::function::FunctionArgs;
 use crate::avm2::globals::flash::display::loader::request_from_url_request;
 use crate::avm2::parameters::ParametersExt;
@@ -35,9 +35,13 @@ pub fn close<'gc>(
     _args: FunctionArgs<'_, 'gc>,
 ) -> Result<Value<'gc>, Error<'gc>> {
     let target = this.as_object().unwrap();
-    if !activation.context.load_manager.cancel_url_loader(target) {
-        return Err(make_error_2029(activation));
-    }
+    // Cancelling with no active load (never loaded, already cancelled, or
+    // retired just before the terminal event was dispatched) is a no-op:
+    // closing an idle URLLoader, including from inside a complete/error
+    // handler, must not throw. The load manager retires a finished load
+    // before dispatching its terminal event, so an active-entry check
+    // cannot distinguish "just completed" from "never loaded" here.
+    let _ = activation.context.load_manager.cancel_url_loader(target);
     Ok(Value::Undefined)
 }
 

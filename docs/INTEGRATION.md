@@ -33,8 +33,12 @@ pwsh -NoProfile -File <引擎根>/scripts/import-env.ps1 -Check
 2. 独立启动本地文件(闪存参数 -P、基准 --base、来源伪装 --spoof-url 均可叠加):
 
    ```text
-   ruffle_desktop.exe <local-swf-path> --base <base-url> -Pkey=value --spoof-url <spoof-url>
+   ruffle_desktop.exe <local-swf-path> --base <base-url> -Pkey=value --spoof-url <线上SWF的URL>
    ```
+
+   说明:`--spoof-url` 覆写的是 AS 看到的**根 SWF URL**(`loaderInfo.url`),仅当本地
+   文件冒充线上 SWF 时才传该线上 SWF 的 URL;不要传 HTML 页面地址。相对资源解析
+   由 `--base` 决定(未传时为 SWF 自身位置)。
 
 3. 需要原生宿主窗口(无边框嵌入画面、后台省电、区域截屏)时,宿主按第 4 节
    IPC 协议接入:设置 `RUFFLE_HOST_PARENT_HWND` 启动子进程,并按消息表驱动。
@@ -49,8 +53,14 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
 3. 宿主创建子视口窗口,以环境变量 `RUFFLE_HOST_PARENT_HWND` 启动原生播放器:
 
    ```text
-   ruffle_desktop.exe <swf-url> --spoof-url <page-url> --base <base-url> --referer <page-url> -Pkey=value --tcp-connections deny --socket-allow <game-host:port>
+   ruffle_desktop.exe <swf-url> --base <base-url> --referer <page-url> -Pkey=value --tcp-connections deny --socket-allow <game-host:port>
    ```
+
+   URL 语义(重要):直接加载远端 SWF 时**省略 `--spoof-url`**——`stage.loaderInfo.url`
+   自动就是真实 SWF URL;不要把 HTML 页面地址传给 `--spoof-url`(它覆写的是根 SWF URL)。
+   页面来源经 `--referer <page-url>` 传递,未设 `--spoof-url` 时引擎自动以 referer
+   作为 `Security.pageDomain` 的页面来源;`--base` 只影响相对资源解析(取其目录)。
+   仅加载本地补丁 SWF 时才用 `--spoof-url <线上SWF的URL>`。
 
    Cookie 二选一传入(优先级:CLI `--cookie` > 环境变量 `RUFFLE_HOST_COOKIE`):
 
@@ -66,7 +76,7 @@ WebView2 负责官方网页登录,原生播放器负责 Flash 画面,两者经�
    `--socket-allow <host:port>` 命中的地址**直接放行**(优先于 deny 与 ask 弹窗);
    HTTP 资源可另配 `--proxy <proxy-url>` 或依赖系统/环境代理变量;
 5. 可选:补丁 SWF——若目标内容需要本地修正版播放文件,用模式 A 的本地文件
-   启动方式加载补丁 SWF,再叠加本节的 `--spoof-url`/`--base`/`--referer`/`-P`/
+   启动方式加载补丁 SWF,再叠加本节的 `--spoof-url <线上SWF的URL>`/`--base`/`--referer`/`-P`/
    `RUFFLE_HOST_COOKIE` 参数,使相对资源与会话仍指向在线源。
 
 ## 4. 宿主嵌入与 IPC 协议（完整）
@@ -186,7 +196,7 @@ git -C <引擎根> rev-parse HEAD   # 应等于 $prov.recipe_commit 且 $prov.so
 - 本项目差异(游戏地址、参数、Cookie、白名单)只写在本仓配置与启动脚本中,
   通过命令行参数与 `RUFFLE_HOST_*` 环境变量注入引擎;引擎仓保持零特化,
   禁止把本项目专属名称/地址/坐标写入引擎仓。
-- 嵌入启动参数示例(按需增删):`--spoof-url <页面地址> --base <基准地址>`
+- 嵌入启动参数示例(按需增删;直连远端 SWF 时不传 --spoof-url,页面地址走 --referer):`--base <基准地址>`
   ``--referer <页面地址> -P<flashvar>=<值> --tcp-connections deny
   --socket-allow <主机:端口>`;Cookie 经 `--cookie` 或环境变量
   `RUFFLE_HOST_COOKIE` 注入(绝不落日志)。协议细节见引擎仓 docs/INTEGRATION.md。

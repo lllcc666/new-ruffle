@@ -64,6 +64,15 @@ fn resolve_host_cookie(cli_cookie: Option<String>, env_cookie: Option<String>) -
     cli_cookie.or_else(|| env_cookie.filter(|value| !value.trim().is_empty()))
 }
 
+/// Resolve the page URL reported to the movie (Security.pageDomain): an
+/// explicit spoof URL wins; otherwise fall back to the referer so a
+/// directly loaded remote movie still reports the embedding page origin
+/// while its loaderInfo URL stays the real movie URL. Returns None when
+/// neither is set (pageDomain then reports null).
+fn resolve_page_url(spoof_url: &Option<Url>, referer: &Option<Url>) -> Option<Url> {
+    spoof_url.clone().or_else(|| referer.clone())
+}
+
 impl From<&GlobalPreferences> for LaunchOptions {
     fn from(value: &GlobalPreferences) -> Self {
         Self {
@@ -355,7 +364,7 @@ impl ActivePlayer {
             .with_fullscreen(opt.fullscreen)
             .with_load_behavior(opt.player.load_behavior.unwrap_or(LoadBehavior::Streaming))
             .with_spoofed_url(opt.player.spoof_url.clone().map(|url| url.to_string()))
-            .with_page_url(opt.player.spoof_url.clone().map(|url| url.to_string()))
+            .with_page_url(resolve_page_url(&opt.player.spoof_url, &opt.player.referer).map(|url| url.to_string()))
             .with_player_version(opt.player.player_version)
             .with_player_runtime(opt.player.player_runtime.unwrap_or_default())
             .with_frame_rate(opt.player.frame_rate)
@@ -592,7 +601,7 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for WinitExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_host_cookie, window_title};
+    use super::{Url, resolve_host_cookie, resolve_page_url, window_title};
 
     #[test]
     fn custom_window_title() {
@@ -643,5 +652,14 @@ mod tests {
         assert_eq!(resolve_host_cookie(None, Some("  ".to_string())), None);
         assert_eq!(resolve_host_cookie(None, Some(String::new())), None);
         assert_eq!(resolve_host_cookie(None, None), None);
+    }
+
+    #[test]
+    fn page_url_prefers_spoof_then_falls_back_to_referer() {
+        let spoof = Some(Url::parse("https://example.com/movie.swf").unwrap());
+        let referer = Some(Url::parse("https://example.com/page.html").unwrap());
+        assert_eq!(resolve_page_url(&spoof, &referer), spoof);
+        assert_eq!(resolve_page_url(&None, &referer), referer);
+        assert_eq!(resolve_page_url(&None, &None), None);
     }
 }

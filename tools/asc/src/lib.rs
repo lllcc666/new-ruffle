@@ -34,7 +34,25 @@ impl AscConfig {
 }
 
 pub fn jar_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("asc.jar")
+    let baked = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("asc.jar");
+    if baked.exists() {
+        return baked;
+    }
+    // Fallback for shared-target caches built from another checkout of
+    // this workspace: the baked manifest dir may point at a tree whose
+    // asc.jar no longer exists there. Walk up from the current working
+    // directory looking for tools/asc/asc.jar in this checkout.
+    let mut dir = std::env::current_dir().unwrap_or_default();
+    loop {
+        let candidate = dir.join("tools/asc/asc.jar");
+        if candidate.exists() {
+            return candidate;
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    baked
 }
 
 pub fn run_asc(config: AscConfig) -> anyhow::Result<()> {
