@@ -1,0 +1,27 @@
+name: Build desktop (Windows)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build ruffle_desktop.exe
+        shell: pwsh
+        run: ./scripts/build-desktop.ps1 -Profile release -OutputDir ./artifacts/desktop-release
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruffle-desktop-win64
+          path: artifacts/desktop-release/
+          if-no-files-found: error
